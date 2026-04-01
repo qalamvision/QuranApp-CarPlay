@@ -119,7 +119,11 @@ struct AdvancedAudioOptionsRootViewUI: View {
     // MARK: Private
 
     private var fromVerseSelectionViewController: UIViewController {
-        let verseSelection = AdvancedAudioVersesViewController(suras: fromVerse.quran.suras, selected: fromVerse) { fromVerse in
+        let verseSelection = AdvancedAudioVersesViewController(
+            suras: fromVerse.quran.suras,
+            selected: fromVerse,
+            minimumAyah: 1
+        ) { fromVerse in
             updateFromVerseTo(fromVerse)
             navigator?.pop()
         }
@@ -128,11 +132,15 @@ struct AdvancedAudioOptionsRootViewUI: View {
     }
 
     private var toVerseSelectionViewController: UIViewController {
-        let verseSelection = AdvancedAudioVersesViewController(suras: toVerse.quran.suras, selected: toVerse) { toVerse in
-            updateFromVerseTo(toVerse)
+        let verseSelection = AdvancedAudioVersesViewController(
+            suras: toVerse.quran.suras,
+            selected: toVerse,
+            minimumAyah: fromVerse.ayah
+        ) { toVerse in
+            updateToVerseTo(toVerse)
             navigator?.pop()
         }
-        verseSelection.title = l("audio.select-start-verse")
+        verseSelection.title = l("audio.select-end-verse")
         return verseSelection
     }
 }
