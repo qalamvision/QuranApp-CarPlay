@@ -23,8 +23,11 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
     private var selectedReciterId: Int?
     private var selectedPlaybackMode = AudioEnd.juz
     private var customPlaybackSelection: CarPlayVersePlaybackSelection?
+    private var customPlaybackStatus: CarPlayPlaybackStatus = .ready
+    private var customPlaybackAvailabilityTask: Task<Void, Never>?
     private var lastObservedPlaybackState: AudioPlaybackController.PlaybackState?
     private var isPresentingNowPlaying = false
+    private let versePickerLeafSize = 10
 
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -54,6 +57,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             let chaptersTemplate = builder.makeChapterListTemplate(
                 chapters: chapters,
                 selectedSurahNumber: selectedSurahNumber,
+                selectedSurahStatus: selectedSurahStatusDetail,
                 selectionHandler: { [weak self] chapter in
                     self?.didSelectChapter(chapter)
                 }
@@ -107,6 +111,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             selectedReciterId = reciterId
         }
 
+        synchronizeCustomPlaybackStatus(with: snapshot)
         refreshTemplates()
         updateNowPlayingInfo(with: snapshot)
 
@@ -136,6 +141,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
 
         selectedReciterId = reciter.id
         playbackController.setReciter(reciter)
+        refreshCustomPlaybackAvailability()
         refreshTemplates()
         updateNowPlayingInfo(with: playbackController.snapshot)
     }
@@ -179,6 +185,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             updateNowPlayingInfo(with: playbackController.snapshot)
             await presentNowPlayingIfNeeded()
         } catch {
+            await presentPlaybackFailureAlert()
             print("[CarPlay] Failed to play surah \(selectedSurahNumber): \(error)")
         }
     }
@@ -207,6 +214,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
                 chaptersTemplate,
                 chapters: chapters,
                 selectedSurahNumber: selectedSurahNumber,
+                selectedSurahStatus: selectedSurahStatusDetail,
                 selectionHandler: { [weak self] chapter in
                     self?.didSelectChapter(chapter)
                 }
@@ -279,10 +287,16 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
         guard let selection = customPlaybackSelection else {
             return nil
         }
+        let rangeSummary: String
         if selection.start.sura == selection.end.sura {
-            return "Ayahs \(selection.start.ayah)-\(selection.end.ayah)"
+            rangeSummary = "Ayahs \(selection.start.ayah)-\(selection.end.ayah)"
+        } else {
+            rangeSummary = "\(selection.start.ayah)-\(selection.end.ayah)"
         }
-        return "\(selection.start.ayah)-\(selection.end.ayah)"
+        guard let statusSummary = customPlaybackStatus.summaryText else {
+            return rangeSummary
+        }
+        return "\(rangeSummary) - \(statusSummary)"
     }
 
     private func isPlaying(_ state: AudioPlaybackController.PlaybackState?) -> Bool {
@@ -307,6 +321,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
     private func resetCustomPlaybackSelection() {
         guard let surah = selectedSurah else {
             customPlaybackSelection = nil
+            customPlaybackStatus = .ready
             return
         }
         customPlaybackSelection = CarPlayVersePlaybackSelection(
@@ -315,6 +330,8 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             verseRuns: .one,
             listRuns: .one
         )
+        customPlaybackStatus = .ready
+        refreshCustomPlaybackAvailability()
         refreshCustomPlaybackTemplate()
     }
 
@@ -328,6 +345,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             customPlaybackTemplate,
             selection: selection,
             surahTitle: AudioPlaybackController.surahTitle(for: surah.suraNumber, withNumber: true),
+            playbackStatus: customPlaybackStatus,
             actionHandler: { [weak self] action in
                 self?.didSelectCustomPlaybackAction(action)
             }
@@ -349,6 +367,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             let newTemplate = CarPlayTemplateBuilder.shared.makeCustomPlaybackTemplate(
                 selection: selection,
                 surahTitle: AudioPlaybackController.surahTitle(for: surah.suraNumber, withNumber: true),
+                playbackStatus: customPlaybackStatus,
                 actionHandler: { [weak self] action in
                     self?.didSelectCustomPlaybackAction(action)
                 }
@@ -429,6 +448,8 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             verseRuns: customPlaybackSelection?.verseRuns ?? .one,
             listRuns: customPlaybackSelection?.listRuns ?? .one
         )
+        customPlaybackStatus = .ready
+        refreshCustomPlaybackAvailability()
         refreshTemplates()
 
         Task { @MainActor in
@@ -452,19 +473,30 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
 
         let selectedVerse = forStartVerse ? selection.start : selection.end
         let title = forStartVerse ? "Select Start Verse" : "Select End Verse"
-        let template = CarPlayTemplateBuilder.shared.makeVersePickerTemplate(
-            title: title,
-            verses: surah.verses,
-            selectedVerse: selectedVerse,
-            selectionHandler: { [weak self] verse in
-                self?.didSelectVerse(verse, forStartVerse: forStartVerse)
-            }
+        let verses = surah.verses
+        let bucketNodes = versePickerNodes(for: surah)
+        print(
+            "[CarPlay] Preparing verse picker: surah=\(surah.suraNumber), selectedVerse=\(selectedVerse.ayah), verseCount=\(verses.count), rawVerseArrayCount=\(verses.count), maxItems=\(versePickerListLimit), leafBucketSize=\(versePickerLeafSize), rootBucketCount=\(bucketNodes.count)"
         )
 
-        do {
-            try await interfaceController.pushTemplate(template, animated: true)
-        } catch {
-            print("[CarPlay] Failed to push verse picker template: \(error)")
+        if verses.count <= versePickerListLimit {
+            await showExactVersePicker(
+                using: interfaceController,
+                title: title,
+                surah: surah,
+                range: 1 ... verses.count,
+                selectedVerse: selectedVerse,
+                forStartVerse: forStartVerse
+            )
+        } else {
+            await showVerseBucketPicker(
+                using: interfaceController,
+                title: title,
+                surah: surah,
+                nodes: bucketNodes,
+                selectedVerse: selectedVerse,
+                forStartVerse: forStartVerse
+            )
         }
     }
 
@@ -488,7 +520,11 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
                 return
             }
             do {
-                try await interfaceController.popTemplate(animated: true)
+                if let customPlaybackTemplate {
+                    try await interfaceController.pop(to: customPlaybackTemplate, animated: true)
+                } else {
+                    try await interfaceController.popTemplate(animated: true)
+                }
             } catch {
                 print("[CarPlay] Failed to pop verse picker template: \(error)")
             }
@@ -498,6 +534,10 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
     private func playCustomSelection() async {
         guard let playbackController,
               let selection = customPlaybackSelection else {
+            return
+        }
+
+        if case .downloading = customPlaybackStatus {
             return
         }
 
@@ -514,6 +554,9 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             updateNowPlayingInfo(with: playbackController.snapshot)
             await presentNowPlayingIfNeeded()
         } catch {
+            customPlaybackStatus = .failed(message: "Check the audio download or your network connection, then try again.")
+            refreshTemplates()
+            await presentPlaybackFailureAlert()
             print("[CarPlay] Failed to play selected verses: \(error)")
         }
     }
@@ -526,6 +569,8 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
         }
         updates(&selection)
         customPlaybackSelection = selection
+        customPlaybackStatus = .ready
+        refreshCustomPlaybackAvailability()
         refreshTemplates()
     }
 
@@ -535,6 +580,266 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             return nil
         }
         return quran.suras[selectedSurahNumber - 1]
+    }
+
+    private var selectedReciter: Reciter? {
+        if let selectedReciterId {
+            return reciters.first { $0.id == selectedReciterId } ?? reciters.first
+        }
+        return reciters.first
+    }
+
+    private var selectedSurahStatusDetail: String? {
+        guard let snapshot = playbackController?.snapshot,
+              snapshot.surahNumber == selectedSurahNumber else {
+            return nil
+        }
+
+        switch snapshot.playbackState {
+        case .downloading(let progress):
+            let percentage = Int((progress * 100).rounded())
+            if percentage > 0 {
+                return "Downloading audio... \(percentage)%"
+            }
+            return "Downloading audio..."
+        case .playing:
+            return "Playing"
+        case .paused:
+            return "Paused"
+        case .stopped:
+            return nil
+        }
+    }
+
+    private var versePickerListLimit: Int {
+        max(Int(CPListTemplate.maximumItemCount), 1)
+    }
+
+    private func refreshCustomPlaybackAvailability() {
+        customPlaybackAvailabilityTask?.cancel()
+
+        guard let playbackController,
+              let selection = customPlaybackSelection,
+              let reciter = selectedReciter else {
+            return
+        }
+
+        let expectedSelection = selection
+        let expectedReciter = reciter
+
+        customPlaybackAvailabilityTask = Task { [weak self] in
+            let downloaded = await playbackController.audioDownloader.downloaded(
+                reciter: expectedReciter,
+                from: expectedSelection.start,
+                to: expectedSelection.end
+            )
+            let runningDownloads = await playbackController.audioDownloader.runningAudioDownloads()
+            let runningDownload = Set(runningDownloads).firstMatches(expectedReciter)
+
+            guard !Task.isCancelled else {
+                return
+            }
+
+            await MainActor.run {
+                guard let self,
+                      self.customPlaybackSelection == expectedSelection,
+                      self.selectedReciter?.id == expectedReciter.id else {
+                    return
+                }
+
+                if downloaded {
+                    self.customPlaybackStatus = .ready
+                } else if let runningDownload {
+                    self.customPlaybackStatus = .downloading(progress: runningDownload.currentProgress.progress)
+                } else if case .failed = self.customPlaybackStatus {
+                    return
+                } else {
+                    self.customPlaybackStatus = .downloadRequired
+                }
+                self.refreshTemplates()
+            }
+        }
+    }
+
+    private func synchronizeCustomPlaybackStatus(with snapshot: AudioPlaybackController.Snapshot) {
+        guard isSnapshotForCustomSelection(snapshot) else {
+            return
+        }
+
+        switch snapshot.playbackState {
+        case .downloading(let progress):
+            customPlaybackStatus = .downloading(progress: progress)
+        case .playing, .paused:
+            customPlaybackStatus = .ready
+        case .stopped:
+            refreshCustomPlaybackAvailability()
+            return
+        }
+    }
+
+    private func isSnapshotForCustomSelection(_ snapshot: AudioPlaybackController.Snapshot) -> Bool {
+        guard let request = snapshot.request,
+              let selection = customPlaybackSelection else {
+            return false
+        }
+        return request.start == selection.start
+            && request.end == selection.end
+            && request.verseRuns == selection.verseRuns
+            && request.listRuns == selection.listRuns
+    }
+
+    private func versePickerNodes(for surah: Sura) -> [VersePickerNode] {
+        let versesCount = surah.verses.count
+        let leafNodes = stride(from: 1, through: versesCount, by: versePickerLeafSize).map { start in
+            let end = min(start + versePickerLeafSize - 1, versesCount)
+            return VersePickerNode(range: start ... end, children: [])
+        }
+
+        guard leafNodes.count > versePickerListLimit else {
+            return leafNodes
+        }
+
+        var currentLevel = leafNodes
+        while currentLevel.count > versePickerListLimit {
+            let previousLevel = currentLevel
+            currentLevel = stride(from: 0, to: previousLevel.count, by: versePickerListLimit).map { start in
+                let end = min(start + versePickerListLimit, previousLevel.count)
+                let children = Array(previousLevel[start ..< end])
+                return VersePickerNode(
+                    range: children.first!.range.lowerBound ... children.last!.range.upperBound,
+                    children: children
+                )
+            }
+        }
+        return currentLevel
+    }
+
+    private func showVerseBucketPicker(
+        using interfaceController: CPInterfaceController,
+        title: String,
+        surah: Sura,
+        nodes: [VersePickerNode],
+        selectedVerse: AyahNumber,
+        forStartVerse: Bool
+    ) async {
+        let buckets = nodes.map { CarPlayVerseBucket(range: $0.range) }
+        let template = CarPlayTemplateBuilder.shared.makeVerseBucketTemplate(
+            title: title,
+            buckets: buckets,
+            selectedVerse: selectedVerse,
+            selectionHandler: { [weak self] bucket in
+                self?.didSelectVerseBucket(
+                    bucket,
+                    from: nodes,
+                    surah: surah,
+                    title: title,
+                    forStartVerse: forStartVerse
+                )
+            }
+        )
+
+        do {
+            try await interfaceController.pushTemplate(template, animated: true)
+        } catch {
+            print("[CarPlay] Failed to push verse bucket template: \(error)")
+        }
+    }
+
+    private func didSelectVerseBucket(
+        _ bucket: CarPlayVerseBucket,
+        from nodes: [VersePickerNode],
+        surah: Sura,
+        title: String,
+        forStartVerse: Bool
+    ) {
+        guard let node = nodes.first(where: { $0.range == bucket.range }),
+              let interfaceController else {
+            return
+        }
+
+        let selectedVerse = forStartVerse
+            ? (customPlaybackSelection?.start ?? surah.firstVerse)
+            : (customPlaybackSelection?.end ?? surah.lastVerse)
+        let nextTitle = "\(title) \(rangeTitle(bucket.range))"
+
+        Task { @MainActor in
+            if node.children.isEmpty {
+                await showExactVersePicker(
+                    using: interfaceController,
+                    title: nextTitle,
+                    surah: surah,
+                    range: node.range,
+                    selectedVerse: selectedVerse,
+                    forStartVerse: forStartVerse
+                )
+            } else {
+                await showVerseBucketPicker(
+                    using: interfaceController,
+                    title: nextTitle,
+                    surah: surah,
+                    nodes: node.children,
+                    selectedVerse: selectedVerse,
+                    forStartVerse: forStartVerse
+                )
+            }
+        }
+    }
+
+    private func showExactVersePicker(
+        using interfaceController: CPInterfaceController,
+        title: String,
+        surah: Sura,
+        range: ClosedRange<Int>,
+        selectedVerse: AyahNumber,
+        forStartVerse: Bool
+    ) async {
+        let verses = surah.verses.filter { range.contains($0.ayah) }
+        print(
+            "[CarPlay] Exact verse picker: surah=\(surah.suraNumber), range=\(range.lowerBound)-\(range.upperBound), verseCount=\(verses.count), selectedVerse=\(selectedVerse.ayah)"
+        )
+
+        let template = CarPlayTemplateBuilder.shared.makeVersePickerTemplate(
+            title: title,
+            verses: verses,
+            selectedVerse: selectedVerse,
+            selectionHandler: { [weak self] verse in
+                self?.didSelectVerse(verse, forStartVerse: forStartVerse)
+            }
+        )
+
+        do {
+            try await interfaceController.pushTemplate(template, animated: true)
+        } catch {
+            print("[CarPlay] Failed to push verse picker template: \(error)")
+        }
+    }
+
+    private func rangeTitle(_ range: ClosedRange<Int>) -> String {
+        if range.lowerBound == range.upperBound {
+            return "Ayah \(range.lowerBound)"
+        }
+        return "\(range.lowerBound)-\(range.upperBound)"
+    }
+
+    private func presentPlaybackFailureAlert() async {
+        guard let interfaceController else {
+            return
+        }
+
+        let action = CPAlertAction(title: "OK", style: .default) { _ in }
+        let template = CPAlertTemplate(
+            titleVariants: [
+                "Could not play audio. Check the download and try again.",
+                "Could not play audio",
+            ],
+            actions: [action]
+        )
+
+        do {
+            try await interfaceController.presentTemplate(template, animated: true)
+        } catch {
+            print("[CarPlay] Failed to present playback alert: \(error)")
+        }
     }
 }
 
@@ -557,4 +862,9 @@ private extension AudioEnd {
         }
         return max(lastVerse, pageLastVerse)
     }
+}
+
+private struct VersePickerNode: Equatable {
+    let range: ClosedRange<Int>
+    let children: [VersePickerNode]
 }

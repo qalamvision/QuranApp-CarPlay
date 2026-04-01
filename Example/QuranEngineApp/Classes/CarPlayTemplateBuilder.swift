@@ -46,12 +46,76 @@ struct CarPlayVersePlaybackSelection: Equatable {
     var listRuns: Runs
 }
 
+struct CarPlayVerseBucket: Equatable {
+    let range: ClosedRange<Int>
+}
+
+enum CarPlayPlaybackStatus: Equatable {
+    case ready
+    case downloadRequired
+    case downloading(progress: Double)
+    case failed(message: String)
+
+    var summaryText: String? {
+        switch self {
+        case .ready:
+            nil
+        case .downloadRequired:
+            "Download required"
+        case .downloading:
+            "Downloading audio"
+        case .failed:
+            "Audio unavailable"
+        }
+    }
+
+    var titleText: String? {
+        switch self {
+        case .ready:
+            nil
+        case .downloadRequired:
+            "Download required to play"
+        case .downloading:
+            "Downloading audio..."
+        case .failed:
+            "Audio unavailable"
+        }
+    }
+
+    var detailText: String? {
+        switch self {
+        case .ready:
+            return nil
+        case .downloadRequired:
+            return "Tap play to download this range, then playback will start."
+        case .downloading(let progress):
+            let percentage = Int((progress * 100).rounded())
+            if percentage > 0 {
+                return "Playback will start automatically. \(percentage)% downloaded."
+            }
+            return "Playback will start automatically."
+        case .failed(let message):
+            return message
+        }
+    }
+
+    var isPlayActionEnabled: Bool {
+        switch self {
+        case .downloading:
+            false
+        case .ready, .downloadRequired, .failed:
+            true
+        }
+    }
+}
+
 final class CarPlayTemplateBuilder {
     static let shared = CarPlayTemplateBuilder()
 
     func makeChapterListTemplate(
         chapters: [ChapterInfo],
         selectedSurahNumber: Int?,
+        selectedSurahStatus: String?,
         selectionHandler: @escaping (ChapterInfo) -> Void
     ) -> CPListTemplate {
         let template = configuredTemplate(
@@ -63,6 +127,7 @@ final class CarPlayTemplateBuilder {
             template,
             chapters: chapters,
             selectedSurahNumber: selectedSurahNumber,
+            selectedSurahStatus: selectedSurahStatus,
             selectionHandler: selectionHandler
         )
         return template
@@ -72,13 +137,14 @@ final class CarPlayTemplateBuilder {
         _ template: CPListTemplate,
         chapters: [ChapterInfo],
         selectedSurahNumber: Int?,
+        selectedSurahStatus: String?,
         selectionHandler: @escaping (ChapterInfo) -> Void
     ) {
         let items: [CPListItem] = chapters.map { chapter in
             let isSelected = chapter.number == selectedSurahNumber
             let item = CPListItem(
                 text: "\(chapter.number). \(chapter.name)",
-                detailText: isSelected ? "Current surah" : nil
+                detailText: isSelected ? (selectedSurahStatus ?? "Current surah") : nil
             )
             item.handler = { _, completion in
                 selectionHandler(chapter)
@@ -87,6 +153,7 @@ final class CarPlayTemplateBuilder {
             return item
         }
         template.updateSections([CPListSection(items: items)])
+        logTemplate("chapters", requestedItems: items.count, requestedSections: 1, template: template)
     }
 
     func makeRecitersTemplate(
@@ -178,6 +245,7 @@ final class CarPlayTemplateBuilder {
     func makeCustomPlaybackTemplate(
         selection: CarPlayVersePlaybackSelection,
         surahTitle: String,
+        playbackStatus: CarPlayPlaybackStatus,
         actionHandler: @escaping (CarPlayCustomPlaybackAction) -> Void
     ) -> CPListTemplate {
         let template = CPListTemplate(title: "Select Verses", sections: [])
@@ -185,6 +253,7 @@ final class CarPlayTemplateBuilder {
             template,
             selection: selection,
             surahTitle: surahTitle,
+            playbackStatus: playbackStatus,
             actionHandler: actionHandler
         )
         return template
@@ -194,6 +263,7 @@ final class CarPlayTemplateBuilder {
         _ template: CPListTemplate,
         selection: CarPlayVersePlaybackSelection,
         surahTitle: String,
+        playbackStatus: CarPlayPlaybackStatus,
         actionHandler: @escaping (CarPlayCustomPlaybackAction) -> Void
     ) {
         let surahItem = CPListItem(text: "Selected surah", detailText: surahTitle)
@@ -227,18 +297,35 @@ final class CarPlayTemplateBuilder {
             text: "Play selected verses",
             detailText: "\(selection.start.ayah)-\(selection.end.ayah)"
         )
+        playItem.isEnabled = playbackStatus.isPlayActionEnabled
         playItem.handler = { _, completion in
             actionHandler(.playSelection)
             completion()
         }
 
-        template.updateSections([
+        var playbackItems = [CPListItem]()
+        if let statusTitle = playbackStatus.titleText {
+            let statusItem = CPListItem(text: statusTitle, detailText: playbackStatus.detailText)
+            statusItem.isEnabled = false
+            playbackItems.append(statusItem)
+        }
+        playbackItems.append(playItem)
+
+        let sections = [
             CPListSection(items: [surahItem]),
             CPListSection(items: [fromItem, toItem], header: "Playing Verses", sectionIndexTitle: nil),
             CPListSection(items: verseRunsItems, header: "Play Each Verse", sectionIndexTitle: nil),
             CPListSection(items: listRunsItems, header: "Play Set Of Verses", sectionIndexTitle: nil),
-            CPListSection(items: [playItem]),
-        ])
+            CPListSection(items: playbackItems, header: "Playback", sectionIndexTitle: nil),
+        ]
+
+        template.updateSections(sections)
+        logTemplate(
+            "customPlayback",
+            requestedItems: sections.reduce(0) { $0 + $1.items.count },
+            requestedSections: sections.count,
+            template: template
+        )
     }
 
     func makeVersePickerTemplate(
@@ -247,6 +334,24 @@ final class CarPlayTemplateBuilder {
         selectedVerse: AyahNumber,
         selectionHandler: @escaping (AyahNumber) -> Void
     ) -> CPListTemplate {
+        let template = CPListTemplate(title: title, sections: [])
+        updateVersePickerTemplate(
+            template,
+            title: title,
+            verses: verses,
+            selectedVerse: selectedVerse,
+            selectionHandler: selectionHandler
+        )
+        return template
+    }
+
+    func updateVersePickerTemplate(
+        _ template: CPListTemplate,
+        title: String,
+        verses: [AyahNumber],
+        selectedVerse: AyahNumber,
+        selectionHandler: @escaping (AyahNumber) -> Void
+    ) {
         let items: [CPListItem] = verses.map { verse in
             let item = CPListItem(
                 text: "Ayah \(verse.ayah)",
@@ -258,7 +363,31 @@ final class CarPlayTemplateBuilder {
             }
             return item
         }
-        return CPListTemplate(title: title, sections: [CPListSection(items: items)])
+        template.updateSections([CPListSection(items: items)])
+        logTemplate("exactVersePicker(\(title))", requestedItems: items.count, requestedSections: 1, template: template)
+    }
+
+    func makeVerseBucketTemplate(
+        title: String,
+        buckets: [CarPlayVerseBucket],
+        selectedVerse: AyahNumber,
+        selectionHandler: @escaping (CarPlayVerseBucket) -> Void
+    ) -> CPListTemplate {
+        let template = CPListTemplate(title: title, sections: [])
+        let items: [CPListItem] = buckets.map { bucket in
+            let item = CPListItem(
+                text: rangeTitle(for: bucket.range),
+                detailText: bucket.range.contains(selectedVerse.ayah) ? "Current value" : nil
+            )
+            item.handler = { _, completion in
+                selectionHandler(bucket)
+                completion()
+            }
+            return item
+        }
+        template.updateSections([CPListSection(items: items)])
+        logTemplate("bucketVersePicker(\(title))", requestedItems: items.count, requestedSections: 1, template: template)
+        return template
     }
 
     func makeSurahPickerTemplate(
@@ -266,6 +395,7 @@ final class CarPlayTemplateBuilder {
         selectedSurahNumber: Int,
         selectionHandler: @escaping (ChapterInfo) -> Void
     ) -> CPListTemplate {
+        let template = CPListTemplate(title: "Select Surah", sections: [])
         let items: [CPListItem] = chapters.map { chapter in
             let item = CPListItem(
                 text: "\(chapter.number). \(chapter.name)",
@@ -277,7 +407,9 @@ final class CarPlayTemplateBuilder {
             }
             return item
         }
-        return CPListTemplate(title: "Select Surah", sections: [CPListSection(items: items)])
+        template.updateSections([CPListSection(items: items)])
+        logTemplate("surahPicker", requestedItems: items.count, requestedSections: 1, template: template)
+        return template
     }
 
     func makeRootTemplate(templates: [CPTemplate]) -> CPTabBarTemplate {
@@ -323,6 +455,24 @@ final class CarPlayTemplateBuilder {
 
     private func verseTitle(for ayah: AyahNumber) -> String {
         "\(ayah.sura.suraNumber). \(AudioPlaybackController.surahTitle(for: ayah.sura.suraNumber)) - Ayah \(ayah.ayah)"
+    }
+
+    private func rangeTitle(for range: ClosedRange<Int>) -> String {
+        if range.lowerBound == range.upperBound {
+            return "Ayah \(range.lowerBound)"
+        }
+        return "Ayahs \(range.lowerBound)-\(range.upperBound)"
+    }
+
+    private func logTemplate(
+        _ name: String,
+        requestedItems: Int,
+        requestedSections: Int,
+        template: CPListTemplate
+    ) {
+        print(
+            "[CarPlay] Template \(name): requestedItems=\(requestedItems), requestedSections=\(requestedSections), displayedItems=\(template.itemCount), displayedSections=\(template.sectionCount), maxItems=\(CPListTemplate.maximumItemCount), maxSections=\(CPListTemplate.maximumSectionCount)"
+        )
     }
 }
 
