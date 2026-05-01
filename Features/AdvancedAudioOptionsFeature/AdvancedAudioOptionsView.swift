@@ -121,8 +121,7 @@ struct AdvancedAudioOptionsRootViewUI: View {
     private var fromVerseSelectionViewController: UIViewController {
         let verseSelection = AdvancedAudioVersesViewController(
             suras: fromVerse.quran.suras,
-            selected: fromVerse,
-            minimumAyah: 1
+            selected: fromVerse
         ) { fromVerse in
             updateFromVerseTo(fromVerse)
             navigator?.pop()
@@ -135,7 +134,7 @@ struct AdvancedAudioOptionsRootViewUI: View {
         let verseSelection = AdvancedAudioVersesViewController(
             suras: toVerse.quran.suras,
             selected: toVerse,
-            minimumAyah: fromVerse.ayah
+            minimumVerse: fromVerse
         ) { toVerse in
             updateToVerseTo(toVerse)
             navigator?.pop()

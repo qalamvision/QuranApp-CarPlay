@@ -50,6 +50,10 @@ struct CarPlayVerseBucket: Equatable {
     let range: ClosedRange<Int>
 }
 
+struct CarPlayChapterBucket: Equatable {
+    let range: ClosedRange<Int>
+}
+
 enum CarPlayPlaybackStatus: Equatable {
     case ready
     case downloadRequired
@@ -390,12 +394,58 @@ final class CarPlayTemplateBuilder {
         return template
     }
 
+    func makeChapterBucketTemplate(
+        title: String,
+        tabTitle: String? = nil,
+        tabImage: String? = nil,
+        buckets: [CarPlayChapterBucket],
+        selectedChapterNumber: Int,
+        selectionHandler: @escaping (CarPlayChapterBucket) -> Void
+    ) -> CPListTemplate {
+        let template = CPListTemplate(title: title, sections: [])
+        template.tabTitle = tabTitle
+        if let tabImage {
+            template.tabImage = UIImage(systemName: tabImage)
+        }
+        updateChapterBucketTemplate(
+            template,
+            title: title,
+            buckets: buckets,
+            selectedChapterNumber: selectedChapterNumber,
+            selectionHandler: selectionHandler
+        )
+        return template
+    }
+
+    func updateChapterBucketTemplate(
+        _ template: CPListTemplate,
+        title: String,
+        buckets: [CarPlayChapterBucket],
+        selectedChapterNumber: Int,
+        selectionHandler: @escaping (CarPlayChapterBucket) -> Void
+    ) {
+        let items: [CPListItem] = buckets.map { bucket in
+            let item = CPListItem(
+                text: chapterRangeTitle(for: bucket.range),
+                detailText: bucket.range.contains(selectedChapterNumber) ? "Current surah" : nil
+            )
+            item.handler = { _, completion in
+                selectionHandler(bucket)
+                completion()
+            }
+            return item
+        }
+        template.updateSections([CPListSection(items: items)])
+        logTemplate("chapterBuckets(\(title))", requestedItems: items.count, requestedSections: 1, template: template)
+    }
+
     func makeSurahPickerTemplate(
+        title: String = "Select Surah",
         chapters: [ChapterInfo],
         selectedSurahNumber: Int,
         selectionHandler: @escaping (ChapterInfo) -> Void
     ) -> CPListTemplate {
-        let template = CPListTemplate(title: "Select Surah", sections: [])
+        let template = CPListTemplate(title: title, sections: [])
         let items: [CPListItem] = chapters.map { chapter in
             let item = CPListItem(
                 text: "\(chapter.number). \(chapter.name)",
@@ -408,7 +458,7 @@ final class CarPlayTemplateBuilder {
             return item
         }
         template.updateSections([CPListSection(items: items)])
-        logTemplate("surahPicker", requestedItems: items.count, requestedSections: 1, template: template)
+        logTemplate("surahPicker(\(title))", requestedItems: items.count, requestedSections: 1, template: template)
         return template
     }
 
@@ -462,6 +512,13 @@ final class CarPlayTemplateBuilder {
             return "Ayah \(range.lowerBound)"
         }
         return "Ayahs \(range.lowerBound)-\(range.upperBound)"
+    }
+
+    private func chapterRangeTitle(for range: ClosedRange<Int>) -> String {
+        if range.lowerBound == range.upperBound {
+            return "Surah \(range.lowerBound)"
+        }
+        return "Surahs \(range.lowerBound)-\(range.upperBound)"
     }
 
     private func logTemplate(

@@ -28,6 +28,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
     private var lastObservedPlaybackState: AudioPlaybackController.PlaybackState?
     private var isPresentingNowPlaying = false
     private let versePickerLeafSize = 10
+    private var chapterPickerListLimit: Int { max(Int(CPListTemplate.maximumItemCount), 1) }
 
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -54,14 +55,27 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             resetCustomPlaybackSelection()
 
             let builder = CarPlayTemplateBuilder.shared
-            let chaptersTemplate = builder.makeChapterListTemplate(
-                chapters: chapters,
-                selectedSurahNumber: selectedSurahNumber,
-                selectedSurahStatus: selectedSurahStatusDetail,
-                selectionHandler: { [weak self] chapter in
-                    self?.didSelectChapter(chapter)
-                }
-            )
+            let chaptersTemplate: CPListTemplate = if chapters.count > chapterPickerListLimit {
+                builder.makeChapterBucketTemplate(
+                    title: "Quran Chapters",
+                    tabTitle: "Surahs",
+                    tabImage: "book.closed",
+                    buckets: chapterBuckets(for: chapters),
+                    selectedChapterNumber: selectedSurahNumber,
+                    selectionHandler: { [weak self] bucket in
+                        self?.didSelectChapterBucket(bucket)
+                    }
+                )
+            } else {
+                builder.makeChapterListTemplate(
+                    chapters: chapters,
+                    selectedSurahNumber: selectedSurahNumber,
+                    selectedSurahStatus: selectedSurahStatusDetail,
+                    selectionHandler: { [weak self] chapter in
+                        self?.didSelectChapter(chapter)
+                    }
+                )
+            }
             let recitersTemplate = builder.makeRecitersTemplate(
                 reciters: reciterInfos(),
                 selectedReciterId: selectedReciterId,
@@ -83,11 +97,18 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             self.playbackModesTemplate = playbackModesTemplate
 
             do {
-                let rootTemplate = builder.makeRootTemplate(templates: [
+                let requestedTemplates: [CPTemplate] = [
                     chaptersTemplate,
                     recitersTemplate,
                     playbackModesTemplate,
-                ])
+                ]
+                let maxTabCount = max(Int(CPTabBarTemplate.maximumTabCount), 1)
+                let rootTemplates = Array(requestedTemplates.prefix(maxTabCount))
+                print(
+                    "[CarPlay] Root templates requested=\(requestedTemplates.count), maxTabCount=\(maxTabCount)"
+                )
+
+                let rootTemplate = builder.makeRootTemplate(templates: rootTemplates)
                 try await interfaceController.setRootTemplate(rootTemplate, animated: true)
                 refreshTemplates()
                 updateNowPlayingInfo(with: snapshot)
@@ -210,15 +231,27 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
         let builder = CarPlayTemplateBuilder.shared
 
         if let chaptersTemplate {
-            builder.updateChapterListTemplate(
-                chaptersTemplate,
-                chapters: chapters,
-                selectedSurahNumber: selectedSurahNumber,
-                selectedSurahStatus: selectedSurahStatusDetail,
-                selectionHandler: { [weak self] chapter in
-                    self?.didSelectChapter(chapter)
-                }
-            )
+            if chapters.count > chapterPickerListLimit {
+                builder.updateChapterBucketTemplate(
+                    chaptersTemplate,
+                    title: "Quran Chapters",
+                    buckets: chapterBuckets(for: chapters),
+                    selectedChapterNumber: selectedSurahNumber,
+                    selectionHandler: { [weak self] bucket in
+                        self?.didSelectChapterBucket(bucket)
+                    }
+                )
+            } else {
+                builder.updateChapterListTemplate(
+                    chaptersTemplate,
+                    chapters: chapters,
+                    selectedSurahNumber: selectedSurahNumber,
+                    selectedSurahStatus: selectedSurahStatusDetail,
+                    selectionHandler: { [weak self] chapter in
+                        self?.didSelectChapter(chapter)
+                    }
+                )
+            }
         }
 
         if let recitersTemplate {
@@ -421,18 +454,53 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             return
         }
 
-        let template = CarPlayTemplateBuilder.shared.makeSurahPickerTemplate(
-            chapters: chapters,
-            selectedSurahNumber: selectedSurahNumber,
-            selectionHandler: { [weak self] chapter in
-                self?.didSelectCustomPlaybackSurah(chapter)
-            }
-        )
+        let template: CPListTemplate = if chapters.count > chapterPickerListLimit {
+            CarPlayTemplateBuilder.shared.makeChapterBucketTemplate(
+                title: "Select Surah",
+                buckets: chapterBuckets(for: chapters),
+                selectedChapterNumber: selectedSurahNumber,
+                selectionHandler: { [weak self] bucket in
+                    self?.didSelectCustomPlaybackSurahBucket(bucket)
+                }
+            )
+        } else {
+            CarPlayTemplateBuilder.shared.makeSurahPickerTemplate(
+                chapters: chapters,
+                selectedSurahNumber: selectedSurahNumber,
+                selectionHandler: { [weak self] chapter in
+                    self?.didSelectCustomPlaybackSurah(chapter)
+                }
+            )
+        }
 
         do {
             try await interfaceController.pushTemplate(template, animated: true)
         } catch {
             print("[CarPlay] Failed to push surah picker template: \(error)")
+        }
+    }
+
+    private func didSelectChapterBucket(_ bucket: CarPlayChapterBucket) {
+        Task { @MainActor in
+            await showChapterPicker(
+                title: "Quran Chapters \(chapterRangeTitle(bucket.range))",
+                chapters: chapters(in: bucket),
+                selectionHandler: { [weak self] chapter in
+                    self?.didSelectChapter(chapter)
+                }
+            )
+        }
+    }
+
+    private func didSelectCustomPlaybackSurahBucket(_ bucket: CarPlayChapterBucket) {
+        Task { @MainActor in
+            await showChapterPicker(
+                title: "Select Surah \(chapterRangeTitle(bucket.range))",
+                chapters: chapters(in: bucket),
+                selectionHandler: { [weak self] chapter in
+                    self?.didSelectCustomPlaybackSurah(chapter)
+                }
+            )
         }
     }
 
@@ -457,10 +525,37 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
                 return
             }
             do {
-                try await interfaceController.popTemplate(animated: true)
+                if let customPlaybackTemplate {
+                    try await interfaceController.pop(to: customPlaybackTemplate, animated: true)
+                } else {
+                    try await interfaceController.popTemplate(animated: true)
+                }
             } catch {
                 print("[CarPlay] Failed to pop surah picker template: \(error)")
             }
+        }
+    }
+
+    private func showChapterPicker(
+        title: String,
+        chapters: [ChapterInfo],
+        selectionHandler: @escaping (ChapterInfo) -> Void
+    ) async {
+        guard let interfaceController else {
+            return
+        }
+
+        let template = CarPlayTemplateBuilder.shared.makeSurahPickerTemplate(
+            title: title,
+            chapters: chapters,
+            selectedSurahNumber: selectedSurahNumber,
+            selectionHandler: selectionHandler
+        )
+
+        do {
+            try await interfaceController.pushTemplate(template, animated: true)
+        } catch {
+            print("[CarPlay] Failed to push chapter picker template: \(error)")
         }
     }
 
@@ -471,12 +566,17 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             return
         }
 
-        let selectedVerse = forStartVerse ? selection.start : selection.end
+        let allowedRange = allowedVerseRange(forStartVerse: forStartVerse, selection: selection, surah: surah)
+        let selectedAyah = min(
+            max((forStartVerse ? selection.start : selection.end).ayah, allowedRange.lowerBound),
+            allowedRange.upperBound
+        )
+        let selectedVerse = AyahNumber(sura: surah, ayah: selectedAyah) ?? surah.firstVerse
         let title = forStartVerse ? "Select Start Verse" : "Select End Verse"
-        let verses = surah.verses
-        let bucketNodes = versePickerNodes(for: surah)
+        let verses = surah.verses.filter { allowedRange.contains($0.ayah) }
+        let bucketNodes = versePickerNodes(for: allowedRange)
         print(
-            "[CarPlay] Preparing verse picker: surah=\(surah.suraNumber), selectedVerse=\(selectedVerse.ayah), verseCount=\(verses.count), rawVerseArrayCount=\(verses.count), maxItems=\(versePickerListLimit), leafBucketSize=\(versePickerLeafSize), rootBucketCount=\(bucketNodes.count)"
+            "[CarPlay] Preparing verse picker: surah=\(surah.suraNumber), selectedVerse=\(selectedVerse.ayah), allowedRange=\(rangeTitle(allowedRange)), verseCount=\(verses.count), maxItems=\(versePickerListLimit), leafBucketSize=\(versePickerLeafSize), rootBucketCount=\(bucketNodes.count)"
         )
 
         if verses.count <= versePickerListLimit {
@@ -484,7 +584,7 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
                 using: interfaceController,
                 title: title,
                 surah: surah,
-                range: 1 ... verses.count,
+                range: allowedRange,
                 selectedVerse: selectedVerse,
                 forStartVerse: forStartVerse
             )
@@ -615,6 +715,18 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
         max(Int(CPListTemplate.maximumItemCount), 1)
     }
 
+    private func chapterBuckets(for chapters: [ChapterInfo]) -> [CarPlayChapterBucket] {
+        stride(from: 0, to: chapters.count, by: chapterPickerListLimit).map { start in
+            let end = min(start + chapterPickerListLimit, chapters.count)
+            let chunk = Array(chapters[start ..< end])
+            return CarPlayChapterBucket(range: chunk.first!.number ... chunk.last!.number)
+        }
+    }
+
+    private func chapters(in bucket: CarPlayChapterBucket) -> [ChapterInfo] {
+        chapters.filter { bucket.range.contains($0.number) }
+    }
+
     private func refreshCustomPlaybackAvailability() {
         customPlaybackAvailabilityTask?.cancel()
 
@@ -688,10 +800,25 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
             && request.listRuns == selection.listRuns
     }
 
-    private func versePickerNodes(for surah: Sura) -> [VersePickerNode] {
-        let versesCount = surah.verses.count
-        let leafNodes = stride(from: 1, through: versesCount, by: versePickerLeafSize).map { start in
-            let end = min(start + versePickerLeafSize - 1, versesCount)
+    private func allowedVerseRange(
+        forStartVerse: Bool,
+        selection: CarPlayVersePlaybackSelection,
+        surah: Sura
+    ) -> ClosedRange<Int> {
+        let lastAyah = surah.lastVerse.ayah
+        if forStartVerse {
+            return 1 ... lastAyah
+        }
+        return selection.start.ayah ... lastAyah
+    }
+
+    private func versePickerNodes(for allowedRange: ClosedRange<Int>) -> [VersePickerNode] {
+        let leafNodes = stride(
+            from: allowedRange.lowerBound,
+            through: allowedRange.upperBound,
+            by: versePickerLeafSize
+        ).map { start in
+            let end = min(start + versePickerLeafSize - 1, allowedRange.upperBound)
             return VersePickerNode(range: start ... end, children: [])
         }
 
@@ -817,6 +944,13 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
     private func rangeTitle(_ range: ClosedRange<Int>) -> String {
         if range.lowerBound == range.upperBound {
             return "Ayah \(range.lowerBound)"
+        }
+        return "\(range.lowerBound)-\(range.upperBound)"
+    }
+
+    private func chapterRangeTitle(_ range: ClosedRange<Int>) -> String {
+        if range.lowerBound == range.upperBound {
+            return "Surah \(range.lowerBound)"
         }
         return "\(range.lowerBound)-\(range.upperBound)"
     }

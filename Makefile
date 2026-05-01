@@ -6,6 +6,7 @@ PACKAGE_SCHEME ?= QuranEngine-Package
 PACKAGE_SDK ?= iphonesimulator
 PACKAGE_DESTINATION ?= name=iPhone 16,OS=18.5
 EXAMPLE_PROJECT ?= Example/QuranEngineApp.xcodeproj
+EXAMPLE_WORKSPACE ?= Example/QuranEngineApp.xcworkspace
 EXAMPLE_SCHEME ?= QuranEngineApp
 EXAMPLE_SDK ?= iphonesimulator
 EXAMPLE_DESTINATION ?= generic/platform=iOS
@@ -26,7 +27,7 @@ build:
 	set -o pipefail; xcrun xcodebuild build -scheme $(CURRENT_TARGET) -sdk "$(PACKAGE_SDK)" -destination "$(PACKAGE_DESTINATION)"
 
 build-example:
-	set -o pipefail; xcrun xcodebuild build -project $(EXAMPLE_PROJECT) -scheme $(EXAMPLE_SCHEME) -sdk "$(EXAMPLE_SDK)" -destination "$(EXAMPLE_DESTINATION)" CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO
+	set -o pipefail; xcrun xcodebuild build -workspace $(EXAMPLE_WORKSPACE) -scheme $(EXAMPLE_SCHEME) -sdk "$(EXAMPLE_SDK)" -destination "$(EXAMPLE_DESTINATION)" CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO
 
 clone-swiftformat:
 	@mkdir -p $(BUILD_TOOLS_DIR)
