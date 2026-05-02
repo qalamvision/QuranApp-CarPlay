@@ -34,7 +34,7 @@ public class QueuePlayer {
         try? AVAudioSession.sharedInstance().setCategory(
             .playback,
             mode: .default,
-            options: [.allowBluetooth]
+            options: [.allowBluetoothHFP]
         )
     }
 
